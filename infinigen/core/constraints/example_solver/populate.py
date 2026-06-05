@@ -25,22 +25,45 @@ logger = logging.getLogger(__name__)
 def apply_cutter(state, objkey, cutter):
     os = state.objs[objkey]
 
+    # Force the cutter visible before applying the boolean modifier.
+    # `populate_state_placeholders` sets `unique_assets.hide_viewport = True`
+    # for the whole populate pass; cutters spawned into that collection
+    # inherit hide_viewport=True. The Boolean modifier can hang on a
+    # hidden/degenerate operand: the hidden mesh evaluates to degenerate
+    # input and the C++ solver (EXACT or FAST) infinite-loops with no
+    # Python exception. We observed a 1h 45min hang at SinkFactory
+    # placement on a multi-room scene; the cutter was inherited
+    # hide_viewport=True from `unique_assets`.
+    # Save → unhide → boolean → restore. parent_obj's hide state is also
+    # forced because some asset generators leave parent surfaces in
+    # hide_viewport=True collections too.
+    prev_cutter_hide = cutter.hide_viewport
+    cutter.hide_viewport = False
+    cutter.hide_render = True  # cutter is never meant to render
+
     cut_objs = []
     for i, relation_state in enumerate(os.relations):
         # TODO in theory we maybe should check if they actually intersect
 
         parent_obj = state.objs[relation_state.target_name].obj
-        butil.modify_mesh(
-            parent_obj,
-            "BOOLEAN",
-            object=butil.copy(cutter),
-            operation="DIFFERENCE",
-            solver="EXACT",
-        )
+        prev_parent_hide = parent_obj.hide_viewport
+        parent_obj.hide_viewport = False
+
+        try:
+            butil.modify_mesh(
+                parent_obj,
+                "BOOLEAN",
+                object=butil.copy(cutter),
+                operation="DIFFERENCE",
+                solver="EXACT",
+            )
+        finally:
+            parent_obj.hide_viewport = prev_parent_hide
 
         target_obj_name = state.objs[relation_state.target_name].obj.name
         cut_objs.append((relation_state.target_name, target_obj_name))
 
+    cutter.hide_viewport = prev_cutter_hide
     cutter_col = butil.get_collection("placeholders:asset_cutters")
     butil.put_in_collection(cutter, cutter_col)
 
